@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ポモドーロ統計タイマー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+<div class="max-w-5xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">ポモドーロ統計タイマー</h1>
+    <p class="text-sm text-slate-600">25/5/15分のポモドーロ。タスク別計測・30日累計・ランキング・CSV出力。</p>
+  </header>
+
+  <section class="bg-white rounded shadow p-4 mb-4">
+    <div class="flex flex-col md:flex-row md:items-center md:gap-4">
+      <div class="flex-1 text-center">
+        <div id="phaseLabel" class="text-sm text-slate-500 mb-1">作業</div>
+        <div id="timer" class="text-6xl font-mono font-bold tracking-tight">25:00</div>
+        <div id="cycleLabel" class="text-xs text-slate-500 mt-1">サイクル 0 / 4</div>
+      </div>
+      <div class="flex flex-col gap-2 text-sm mt-3 md:mt-0">
+        <label class="flex flex-col">現在のタスク
+          <select id="taskSel" class="border rounded px-2 py-1" aria-label="タスク選択"></select>
+        </label>
+        <div class="flex gap-2">
+          <input id="newTask" type="text" maxlength="30" class="border rounded px-2 py-1 flex-1" placeholder="新タスク名" aria-label="新タスク名">
+          <button id="btnAddTask" class="bg-slate-700 text-white rounded px-3">追加</button>
+        </div>
+        <div class="flex gap-2">
+          <button id="btnStart" class="bg-emerald-600 text-white rounded px-4 py-1">開始</button>
+          <button id="btnPause" class="bg-amber-500 text-white rounded px-4 py-1">一時停止</button>
+          <button id="btnReset" class="bg-slate-300 rounded px-4 py-1">リセット</button>
+          <button id="btnSkip" class="bg-slate-300 rounded px-4 py-1">スキップ</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <h2 class="text-lg font-semibold mb-2">設定</h2>
+    <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-sm">
+      <label class="flex flex-col">作業（分）
+        <input id="cfgWork" type="number" min="1" max="120" value="25" class="border rounded px-2 py-1" aria-label="作業分">
+      </label>
+      <label class="flex flex-col">短休憩（分）
+        <input id="cfgShort" type="number" min="1" max="60" value="5" class="border rounded px-2 py-1" aria-label="短休憩分">
+      </label>
+      <label class="flex flex-col">長休憩（分）
+        <input id="cfgLong" type="number" min="1" max="60" value="15" class="border rounded px-2 py-1" aria-label="長休憩分">
+      </label>
+      <label class="flex flex-col">長休憩までの周期
+        <input id="cfgCycles" type="number" min="2" max="10" value="4" class="border rounded px-2 py-1" aria-label="長休憩周期">
+      </label>
+      <label class="flex flex-col">通知音
+        <select id="cfgTone" class="border rounded px-2 py-1" aria-label="通知音">
+          <option value="A">A 440Hz</option>
+          <option value="C">C 523Hz</option>
+          <option value="E">E 659Hz</option>
+        </select>
+      </label>
+    </div>
+    <div class="mt-2 flex gap-2">
+      <button id="btnSaveCfg" class="bg-slate-700 text-white rounded px-3 py-1 text-sm">設定保存</button>
+      <button id="btnPreviewTone" class="bg-slate-300 rounded px-3 py-1 text-sm">通知音プレビュー</button>
+    </div>
+  </section>
+
+  <section class="bg-white rounded shadow p-3 mb-4">
+    <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+      <h2 class="text-lg font-semibold">集計</h2>
+      <div class="flex gap-2 text-sm">
+        <button data-range="day" class="rangeBtn bg-slate-700 text-white rounded px-3 py-1">日次</button>
+        <button data-range="week" class="rangeBtn bg-slate-200 rounded px-3 py-1">週次</button>
+        <button data-range="month" class="rangeBtn bg-slate-200 rounded px-3 py-1">月次</button>
+        <button id="btnCSV" class="bg-emerald-600 text-white rounded px-3 py-1">CSV出力</button>
+        <button id="btnClear" class="bg-red-500 text-white rounded px-3 py-1">履歴消去</button>
+      </div>
+    </div>
+    <div id="summary" class="text-sm mb-3"></div>
+    <h3 class="text-sm font-semibold mt-3 mb-1">タスク別 ランキング</h3>
+    <svg id="taskChart" viewBox="0 0 600 220" class="w-full bg-slate-50 border rounded" aria-label="タスク別ランキング"></svg>
+    <h3 class="text-sm font-semibold mt-3 mb-1">30日 折れ線（ポモドーロ数）</h3>
+    <svg id="lineChart" viewBox="0 0 600 180" class="w-full bg-slate-50 border rounded" aria-label="30日折れ線"></svg>
+  </section>
+</div>
+
+<script>
+(function(){
+  const KP = 'pomostats_';
+  const LS = {
+    cfg: KP+'cfg', tasks: KP+'tasks', history: KP+'history', curTask: KP+'curTask'
+  };
+  const $ = id => document.getElementById(id);
+  const todayStr = (d=new Date()) => d.toISOString().slice(0,10);
+
+  let cfg = JSON.parse(localStorage.getItem(LS.cfg) || 'null') || { work:25, short:5, long:15, cycles:4, tone:'A' };
+  let tasks = JSON.parse(localStorage.getItem(LS.tasks) || 'null') || ['作業'];
+  let history = JSON.parse(localStorage.getItem(LS.history) || '[]');
+  let curTask = localStorage.getItem(LS.curTask) || tasks[0];
+
+  let phase = 'work'; // work | short | long
+  let secondsLeft = cfg.work*60;
+  let running = false;
+  let intervalId = null;
+  let completedCycles = 0;
+
+  function save(){
+    localStorage.setItem(LS.cfg, JSON.stringify(cfg));
+    localStorage.setItem(LS.tasks, JSON.stringify(tasks));
+    localStorage.setItem(LS.history, JSON.stringify(history));
+    localStorage.setItem(LS.curTask, curTask);
+  }
+
+  function fmt(s){
+    const m = Math.floor(s/60), ss = s%60;
+    return String(m).padStart(2,'0')+':'+String(ss).padStart(2,'0');
+  }
+
+  function loadCfgToUI(){
+    $('cfgWork').value = cfg.work;
+    $('cfgShort').value = cfg.short;
+    $('cfgLong').value = cfg.long;
+    $('cfgCycles').value = cfg.cycles;
+    $('cfgTone').value = cfg.tone;
+  }
+
+  function renderTasks(){
+    const sel = $('taskSel');
+    sel.innerHTML = '';
+    tasks.forEach(t=>{
+      const o = document.createElement('option');
+      o.value = t; o.textContent = t;
+      if (t === curTask) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+
+  function updateTimer(){
+    $('timer').textContent = fmt(secondsLeft);
+    $('phaseLabel').textContent = phase==='work'?'作業':(phase==='short'?'短休憩':'長休憩');
+    $('cycleLabel').textContent = 'サイクル ' + completedCycles + ' / ' + cfg.cycles;
+  }
+
+  function beep(toneKey){
+    try{
+      const ctx = new (window.AudioContext||window.webkitAudioContext)();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      const freqs = {A:440, C:523.25, E:659.25};
+      o.frequency.value = freqs[toneKey] || 440;
+      o.type = 'sine';
+      o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.18, ctx.currentTime);
+      o.start();
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.6);
+      o.stop(ctx.currentTime + 0.65);
+      setTimeout(()=>ctx.close(), 800);
+    }catch(e){}
+  }
+
+  function nextPhase(autoTriggered){
+    if (phase==='work'){
+      // record pomodoro
+      history.push({ ts: Date.now(), date: todayStr(), task: curTask, minutes: cfg.work });
+      completedCycles++;
+      if (completedCycles % cfg.cycles === 0){
+        phase = 'long';
+        secondsLeft = cfg.long*60;
+      } else {
+        phase = 'short';
+        secondsLeft = cfg.short*60;
+      }
+    } else {
+      phase = 'work';
+      secondsLeft = cfg.work*60;
+    }
+    save();
+    updateTimer();
+    renderSummary();
+    if (autoTriggered) beep(cfg.tone);
+  }
+
+  function tick(){
+    if (!running) return;
+    secondsLeft--;
+    if (secondsLeft <= 0){
+      running = false;
+      clearInterval(intervalId);
+      nextPhase(true);
+    } else {
+      updateTimer();
+    }
+  }
+
+  function start(){
+    if (running) return;
+    running = true;
+    intervalId = setInterval(tick, 1000);
+  }
+  function pause(){
+    running = false;
+    clearInterval(intervalId);
+  }
+  function reset(){
+    pause();
+    phase = 'work';
+    secondsLeft = cfg.work*60;
+    completedCycles = 0;
+    updateTimer();
+  }
+  function skip(){
+    pause();
+    secondsLeft = 0;
+    nextPhase(false);
+  }
+
+  function filterHistory(range){
+    const now = new Date();
+    let start;
+    if (range==='day'){
+      start = new Date(now); start.setHours(0,0,0,0);
+    } else if (range==='week'){
+      start = new Date(now); start.setDate(start.getDate()-6); start.setHours(0,0,0,0);
+    } else {
+      start = new Date(now); start.setDate(start.getDate()-29); start.setHours(0,0,0,0);
+    }
+    return history.filter(h => h.ts >= start.getTime());
+  }
+
+  let curRange = 'day';
+  function renderSummary(){
+    const filtered = filterHistory(curRange);
+    const total = filtered.length;
+    const totalMin = filtered.reduce((a,b)=>a+b.minutes, 0);
+    $('summary').innerHTML = `<div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+      <div class="bg-slate-100 rounded p-2"><div class="text-xs text-slate-500">期間</div><div class="font-semibold">${curRange==='day'?'今日':(curRange==='week'?'直近7日':'直近30日')}</div></div>
+      <div class="bg-slate-100 rounded p-2"><div class="text-xs text-slate-500">ポモドーロ数</div><div class="font-semibold">${total}</div></div>
+      <div class="bg-slate-100 rounded p-2"><div class="text-xs text-slate-500">合計分</div><div class="font-semibold">${totalMin} 分</div></div>
+      <div class="bg-slate-100 rounded p-2"><div class="text-xs text-slate-500">時間換算</div><div class="font-semibold">${(totalMin/60).toFixed(1)} h</div></div>
+    </div>`;
+    renderTaskChart(filtered);
+    renderLineChart();
+  }
+
+  function renderTaskChart(items){
+    const svg = $('taskChart');
+    const W=600, H=220, PAD=80;
+    const byTask = {};
+    items.forEach(it => { byTask[it.task] = (byTask[it.task]||0) + 1; });
+    const arr = Object.entries(byTask).sort((a,b)=>b[1]-a[1]).slice(0,8);
+    if (arr.length===0){
+      svg.innerHTML = `<text x="${W/2}" y="${H/2}" text-anchor="middle" fill="#94a3b8" font-size="14">データなし</text>`;
+      return;
+    }
+    const max = Math.max(...arr.map(a=>a[1]));
+    const barH = (H - 30) / arr.length;
+    let html = '';
+    arr.forEach((it, i)=>{
+      const y = 10 + i*barH;
+      const w = (W - PAD - 40) * (it[1] / max);
+      const label = it[0].length>10 ? it[0].slice(0,9)+'…' : it[0];
+      html += `<text x="5" y="${y + barH/2 + 4}" fill="#334155" font-size="11">${escapeXml(label)}</text>`;
+      html += `<rect x="${PAD}" y="${y+4}" width="${w}" height="${barH-10}" fill="#10b981"/>`;
+      html += `<text x="${PAD+w+4}" y="${y + barH/2 + 4}" fill="#334155" font-size="11">${it[1]}</text>`;
+    });
+    svg.innerHTML = html;
+  }
+
+  function renderLineChart(){
+    const svg = $('lineChart');
+    const W=600, H=180, PAD_L=30, PAD_B=20, PAD_T=10;
+    const now = new Date(); now.setHours(0,0,0,0);
+    const days = [];
+    for (let i=29;i>=0;i--){
+      const d = new Date(now); d.setDate(d.getDate()-i);
+      days.push(todayStr(d));
+    }
+    const counts = days.map(ds => history.filter(h=>h.date===ds).length);
+    const max = Math.max(1, ...counts);
+    const dx = (W - PAD_L - 10) / (days.length - 1);
+    let path = '';
+    counts.forEach((c,i)=>{
+      const x = PAD_L + i*dx;
+      const y = H - PAD_B - ( (H - PAD_B - PAD_T) * (c / max) );
+      path += (i===0?'M':'L') + x.toFixed(1) + ',' + y.toFixed(1) + ' ';
+    });
+    let grid = '';
+    for (let g=0; g<=4; g++){
+      const y = PAD_T + (H - PAD_B - PAD_T) * (g/4);
+      const v = Math.round(max - max*(g/4));
+      grid += `<line x1="${PAD_L}" y1="${y}" x2="${W-5}" y2="${y}" stroke="#e2e8f0"/>`;
+      grid += `<text x="2" y="${y+3}" fill="#94a3b8" font-size="9">${v}</text>`;
+    }
+    let xlabels = '';
+    [0, 9, 19, 29].forEach(i=>{
+      const x = PAD_L + i*dx;
+      xlabels += `<text x="${x}" y="${H-5}" fill="#94a3b8" font-size="9" text-anchor="middle">${days[i].slice(5)}</text>`;
+    });
+    svg.innerHTML = grid + xlabels + `<path d="${path}" stroke="#0ea5e9" stroke-width="2" fill="none"/>`;
+  }
+
+  function escapeXml(s){
+    return String(s).replace(/[<>&"]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
+  }
+
+  function exportCSV(){
+    const rows = [['timestamp','date','task','minutes']];
+    history.forEach(h => rows.push([h.ts, h.date, h.task, h.minutes]));
+    const csv = rows.map(r => r.map(c => '"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
+    const blob = new Blob([csv], {type:'text/csv'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'pomodoro-stats.csv'; a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // events
+  $('btnStart').onclick = start;
+  $('btnPause').onclick = pause;
+  $('btnReset').onclick = reset;
+  $('btnSkip').onclick = skip;
+  $('btnAddTask').onclick = ()=>{
+    const v = $('newTask').value.trim();
+    if (!v) return;
+    if (tasks.length >= 30) { alert('タスクは最大30件まで'); return; }
+    if (!tasks.includes(v)) tasks.push(v);
+    curTask = v;
+    $('newTask').value = '';
+    save(); renderTasks();
+  };
+  $('taskSel').onchange = e => { curTask = e.target.value; save(); };
+  $('btnSaveCfg').onclick = ()=>{
+    cfg.work = Math.max(1, +$('cfgWork').value || 25);
+    cfg.short = Math.max(1, +$('cfgShort').value || 5);
+    cfg.long = Math.max(1, +$('cfgLong').value || 15);
+    cfg.cycles = Math.max(2, +$('cfgCycles').value || 4);
+    cfg.tone = $('cfgTone').value;
+    save();
+    if (!running && phase==='work') secondsLeft = cfg.work*60;
+    updateTimer();
+  };
+  $('btnPreviewTone').onclick = ()=> beep($('cfgTone').value);
+  document.querySelectorAll('.rangeBtn').forEach(b=>{
+    b.onclick = ()=>{
+      curRange = b.dataset.range;
+      document.querySelectorAll('.rangeBtn').forEach(x=>{
+        x.classList.remove('bg-slate-700','text-white');
+        x.classList.add('bg-slate-200');
+      });
+      b.classList.remove('bg-slate-200');
+      b.classList.add('bg-slate-700','text-white');
+      renderSummary();
+    };
+  });
+  $('btnCSV').onclick = exportCSV;
+  $('btnClear').onclick = ()=>{
+    if (!confirm('履歴を消去しますか?')) return;
+    history = [];
+    save(); renderSummary();
+  };
+
+  // init
+  loadCfgToUI();
+  renderTasks();
+  updateTimer();
+  renderSummary();
+})();
+</script>
+</body>
+</html>
